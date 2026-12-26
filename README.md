@@ -211,6 +211,7 @@ the pure Perl AKS. The family `bigint_proving` replays MPU's proofs and verifica
 
 ## License
 
-Same terms as MPU and Perl itself: GPL-1.0-or-later OR Artistic-1.0-Perl. You may choose either one. See
-[LICENSE](LICENSE) and [NOTICE](NOTICE). Math::Prime::Util is copyright Dana Jacobsen; the Rust port is
-copyright Kevin J. Rice and contributors.
+MIT. See [LICENSE-MIT](LICENSE-MIT) and [NOTICE](NOTICE). Math::Prime::Util is copyright Dana Jacobsen, who
+gave permission for translations under the MIT licence (see [docs/licence-permission.md](docs/licence-permission.md));
+the Rust port is copyright Kevin J. Rice and contributors. Versions 1.0.0 to 1.2.0 stay under their old terms,
+`GPL-1.0-or-later OR Artistic-1.0-Perl`.

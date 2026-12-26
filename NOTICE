@@ -5,11 +5,13 @@ Copyright (c) 2026 Kevin J. Rice and contributors (the Rust code).
 This work is a derivative of Math::Prime::Util (MPU) 0.75,
 Copyright (c) 2011-2026 Dana Jacobsen <dana@acm.org>,
 https://github.com/danaj/Math-Prime-Util (commit 581c217bb530c4343edec182df72036623c9ceea).
-It is distributed under the same terms as MPU and Perl itself: the GNU General
-Public License, version 1 or (at your option) any later version, or the
-Artistic License (Perl, version 1). See LICENSE. You may choose either license.
+From the version after 1.2.0 it is distributed under the MIT licence (see
+LICENSE-MIT). Dana Jacobsen gave permission for translations of MPU into other
+languages under the MIT licence; see docs/licence-permission.md. Versions 1.0.0
+to 1.2.0 stay under their old terms: the GNU General Public License, version 1
+or (at your option) any later version, or the Artistic License (Perl, version 1).
 
-Statement of changes (Artistic License, section 3): MPU's C and Perl
+Statement of changes: MPU's C and Perl
 algorithms were translated into Rust, with changes to types, error handling and
 structure. All changes are recorded in the git history of this repository.
 

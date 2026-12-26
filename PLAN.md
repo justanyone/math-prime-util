@@ -31,7 +31,7 @@ proofs, large-number factoring) are phase 9, not part of the first release.
 
 | Topic | Decision |
 |---|---|
-| License | `GPL-1.0-or-later OR Artistic-1.0-Perl` (matches MPU; faithful port of the C allowed). LICENSE file to be replaced; MIT goes. |
+| License | MIT since 2026-12-25 (owner decision), with the permission of Dana Jacobsen (docs/licence-permission.md). Before that, `GPL-1.0-or-later OR Artistic-1.0-Perl` (versions 1.0.0 to 1.2.0). |
 | Crate name | `math-prime-util`; repo renamed to match. |
 | First publish | 0.1.0 after phase 2 (primality, sieve, factoring benchmarked). |
 | Bigint | u64/u128 first; `num-bigint` feature in phase 9; `rug` after that. |
@@ -223,7 +223,7 @@ linux aarch64, macOS, windows}`; nightly job adds Miri, coverage and mutants.
 
 ## 9. First work items (phase 0), in order
 
-1. Replace LICENSE with the Perl dual license text; set `license` in Cargo.toml.
+1. Add the licence file and set `license` in Cargo.toml (first the Perl dual licence, MIT from 2026-12-25).
 2. `cargo init --lib`, Cargo.toml metadata, `rust-toolchain.toml`, CI workflow,
    README with the goal and the compat promise, STATUS.md with 428 lines.
 3. `rustup toolchain install 1.85.0 beta nightly`; `cargo install` the dev tools.

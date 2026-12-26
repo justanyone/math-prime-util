@@ -4,6 +4,19 @@ All notable changes to this crate are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The licence changes to MIT (`LICENSE-MIT`). Dana Jacobsen, author of Math::Prime::Util, gave permission for
+  translations under MIT; see `docs/licence-permission.md`. Versions 1.0.0 to 1.2.0 stay under their old terms,
+  `GPL-1.0-or-later OR Artistic-1.0-Perl`.
+- `squfof_factor`, `lehman_factor` and `integer_complexity` are rewritten from the published papers (Gower and
+  Wagstaff; Hittmeir; the integer complexity paper at arXiv 1404.2183), so that no code of other authors remains
+  in them. `squfof_factor` and `lehman_factor` can return another valid split than before; the product, the order
+  and the primality of the factors of `factor` are unchanged. `integer_complexity` now panics for `n` of
+  2^32 or more instead of trying to allocate the table.
+
 ## [1.2.0] - 2026-10-20
 
 ### Added

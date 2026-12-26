@@ -4,9 +4,8 @@
 //! Port of MPU 0.75 `PP.pm` (`factor`, `trial_factor`, `prho_factor`,
 //! `pbrent_factor`, `pminus1_factor`, `holf_factor`) and
 //! `Math::Prime::Util::ECM` (`ecm_factor`), the pure Perl path that
-//! `Math::BigInt` inputs take. `pplus1_factor` and `squfof_factor` are
-//! pure Perl stubs (Pollard-Brent) in MPU; here they port `factor.c`'s
-//! `pplus1_factor` and `squfof_factor`. Below 2^128 [`factor`] hands over
+//! `Math::BigInt` inputs take. `pplus1_factor` ports `factor.c`'s `pplus1_factor`;
+//! `squfof_factor` follows Gower and Wagstaff's paper. Below 2^128 [`factor`] hands over
 //! to the native path, as PP hands small cofactors to XS.
 //!
 //! [`factor`] runs the PP recipe (perfect powers, p-1, ECM, HOLF, Brent) with
@@ -52,10 +51,6 @@ fn submod(a: &BigUint, b: &BigUint, n: &BigUint) -> BigUint {
 
 fn difference(a: &BigUint, b: &BigUint) -> BigUint {
     if a >= b { a - b } else { b - a }
-}
-
-fn checked_sub(a: &BigUint, b: &BigUint) -> Option<BigUint> {
-    (a >= b).then(|| a - b)
 }
 
 /// `x * x + a mod n`, the Pollard iteration (`PP.pm::Mmuladdmod`).
@@ -652,173 +647,144 @@ fn holf(n: &BigUint, rounds: u64, start: u64, deadline: Deadline) -> Option<BigU
     None
 }
 
-/// Multiplier table of Gower and Wagstaff (`factor.c::squfof_factor`).
-const SQUFOF_MULTIPLIERS: [u64; 38] = [
-    3 * 5 * 7 * 11,
-    3 * 5 * 7,
-    3 * 5 * 7 * 11 * 13,
-    3 * 5 * 7 * 13,
-    3 * 5 * 7 * 11 * 17,
-    3 * 5 * 11,
-    3 * 5 * 7 * 17,
-    3 * 5,
-    3 * 5 * 7 * 11 * 19,
-    3 * 5 * 11 * 13,
-    3 * 5 * 7 * 19,
-    3 * 5 * 7 * 13 * 17,
-    3 * 5 * 13,
-    3 * 7 * 11,
-    3 * 7,
-    5 * 7 * 11,
-    3 * 7 * 13,
-    5 * 7,
-    3 * 5 * 17,
-    5 * 7 * 13,
-    3 * 5 * 19,
-    3 * 11,
-    3 * 7 * 17,
-    3,
-    3 * 11 * 13,
-    5 * 11,
-    3 * 7 * 19,
-    3 * 13,
-    5,
-    5 * 11 * 13,
-    5 * 7 * 19,
-    5 * 13,
-    7 * 11,
-    7,
-    3 * 17,
-    7 * 13,
-    11,
-    1,
-];
-
-/// One multiplier's state in the SQUFOF race (`factor.c::mult_t`).
+/// One multiplier's state in the SQUFOF race: the variables of the continued
+/// fraction version in section 3.3 of Gower and Wagstaff, "Square form
+/// factorization" (the native version is in `crate::factor::squfof_factor`).
 struct Squfof {
-    valid: bool,
-    nn: BigUint,
+    n: BigUint,
+    d: BigUint,
+    s: BigUint,
     p: BigUint,
-    bn: BigUint,
-    qn: BigUint,
-    q0: BigUint,
-    b0: BigUint,
-    it: u64,
-    imax: u64,
+    q: BigUint,
+    qhat: BigUint,
+    l: BigUint,
+    two_m: BigUint,
+    i: u64,
+    bound: u64,
+    queue: Vec<(BigUint, BigUint)>,
+}
+
+enum Step {
+    More,
+    Dead,
+    Found(BigUint),
+}
+
+/// `qhat + a * (p - p_next)`, which is positive in the cycle.
+fn next_q(qhat: &BigUint, a: &BigUint, p: &BigUint, p_next: &BigUint) -> BigUint {
+    if p >= p_next {
+        qhat + a * (p - p_next)
+    } else {
+        qhat - a * (p_next - p)
+    }
 }
 
 impl Squfof {
-    /// The principal cycle of forms for `nn`, or `None` when `nn` is a square.
-    fn start(nn: BigUint, imax: u64) -> Option<Self> {
-        let root = sqrtint(&nn);
-        let qn = &nn - &root * &root;
-        if qn.bits() == 0 {
-            return None;
+    /// Step 1 with the multiplier `m`: `None` when `D` is a square (then the
+    /// root is tried against `n` by the caller) or the form is degenerate.
+    fn start(n: &BigUint, m: u64) -> Result<Self, Option<BigUint>> {
+        let mn = n * m;
+        let d = if (&mn % 4_u8) == one() {
+            &mn * 2_u8
+        } else {
+            mn
+        };
+        let s = sqrtint(&d);
+        let q = &d - &s * &s;
+        if q.bits() == 0 {
+            let g = gcd(&s, n);
+            return Err((!is_one(&g) && g != *n).then_some(g));
         }
-        let bn = (&root * 2_u8) / &qn;
-        Some(Self {
-            valid: true,
-            nn,
-            p: root.clone(),
-            bn,
-            qn,
-            q0: one(),
-            b0: root,
-            it: 0,
-            imax,
+        let l = sqrtint(&(&s * 2_u8));
+        let bound = u64::try_from(&l * 2_u8).unwrap_or(u64::MAX);
+        Ok(Self {
+            n: n.clone(),
+            d,
+            p: s.clone(),
+            s,
+            q,
+            qhat: one(),
+            l,
+            two_m: big(2 * m),
+            i: 0,
+            bound,
+            queue: Vec::new(),
         })
     }
 
-    fn step(&mut self) {
-        let old_p = self.p.clone();
-        self.p = &self.bn * &self.qn - &self.p;
-        let old_qn = self.qn.clone();
-        self.qn = if old_p >= self.p {
-            &self.q0 + &self.bn * (&old_p - &self.p)
-        } else {
-            &self.q0 - &self.bn * (&self.p - &old_p)
-        };
-        self.q0 = old_qn;
-        self.bn = (&self.b0 + &self.p) / &self.qn;
-        self.it += 1;
-    }
-
-    /// `factor.c::squfof_unit`: a factor of `nn` found within `imax` more
-    /// steps, or `None`.
-    fn unit(&mut self) -> Option<BigUint> {
-        let limit = self.it + self.imax;
-        loop {
-            if self.it & 1 != 0 {
-                self.step();
+    /// Steps 2a to 2e of section 3.3.
+    fn step(&mut self) -> Step {
+        self.i += 1;
+        let a = (&self.s + &self.p) / &self.q;
+        let p_next = &a * &self.q - &self.p;
+        let g = &self.q / gcd(&self.q, &self.two_m);
+        if g <= self.l {
+            if self.queue.len() >= 64 {
+                return Step::Dead;
             }
-            let root = loop {
-                if self.it >= limit {
-                    return None;
+            let t = &self.p % &g;
+            self.queue.push((g, t));
+        }
+        let q_next = next_q(&self.qhat, &a, &self.p, &p_next);
+        self.qhat = std::mem::replace(&mut self.q, q_next);
+        self.p = p_next;
+        if self.q.bits() == 0 {
+            return Step::Dead;
+        }
+        if self.i % 2 == 1 && is_square(&self.q) {
+            let r = sqrtint(&self.q);
+            let hit = self
+                .queue
+                .iter()
+                .position(|(g, t)| *g == r && &self.p % &r == *t);
+            match hit {
+                None => return self.reverse(r),
+                Some(_) if is_one(&r) => return Step::Dead,
+                Some(j) => {
+                    self.queue.drain(..=j);
                 }
-                self.step();
-                if is_square(&self.qn) {
-                    break sqrtint(&self.qn);
-                }
-                self.step();
-            };
-            let mut s = root;
-            let mut ro = &self.p + &s * ((&self.b0 - &self.p) / &s);
-            let Some(rest) = checked_sub(&self.nn, &(&ro * &ro)) else {
-                self.valid = false;
-                return None;
-            };
-            let mut so = rest / &s;
-            if so.bits() == 0 {
-                self.valid = false;
-                return None;
-            }
-            let mut bbn = (&self.b0 + &ro) / &so;
-            let mut count = 0_u32;
-            loop {
-                let old_ro = ro.clone();
-                let Some(next) = checked_sub(&(&bbn * &so), &ro) else {
-                    self.valid = false;
-                    return None;
-                };
-                ro = next;
-                let old_so = so.clone();
-                so = if old_ro >= ro {
-                    &s + &bbn * (&old_ro - &ro)
-                } else {
-                    let Some(v) = checked_sub(&s, &(&bbn * (&ro - &old_ro))) else {
-                        self.valid = false;
-                        return None;
-                    };
-                    v
-                };
-                s = old_so;
-                if so.bits() == 0 {
-                    self.valid = false;
-                    return None;
-                }
-                bbn = (&self.b0 + &ro) / &so;
-                if ro == old_ro {
-                    break;
-                }
-                count += 1;
-                if count == 8_000_008 {
-                    self.valid = false;
-                    return None;
-                }
-            }
-            let f = gcd(&ro, &self.nn);
-            if !is_one(&f) {
-                return Some(f);
             }
         }
+        if self.i > self.bound {
+            Step::Dead
+        } else {
+            Step::More
+        }
+    }
+
+    /// Steps 3 to 5: the reverse cycle to the ambiguous form.
+    fn reverse(&mut self, r: BigUint) -> Step {
+        self.p = &self.p + &r * ((&self.s - &self.p) / &r);
+        self.q = (&self.d - &self.p * &self.p) / &r;
+        self.qhat = r;
+        for _ in 0..=self.bound.saturating_mul(2) {
+            if self.q.bits() == 0 {
+                return Step::Dead;
+            }
+            let a = (&self.s + &self.p) / &self.q;
+            let p_next = &a * &self.q - &self.p;
+            if p_next == self.p {
+                let g = gcd(&self.q, &self.n);
+                return if !is_one(&g) && g != self.n {
+                    Step::Found(g)
+                } else {
+                    Step::Dead
+                };
+            }
+            let q_next = next_q(&self.qhat, &a, &self.p, &p_next);
+            self.qhat = std::mem::replace(&mut self.q, q_next);
+            self.p = p_next;
+        }
+        Step::Dead
     }
 }
 
-/// Splits `n` with Shanks' square forms factorization and racing multipliers.
+/// Splits `n` with square form factorization and racing multipliers.
 ///
-/// Port of MPU 0.75 `factor.c::squfof_factor` on arbitrary precision values
-/// (MPU's pure Perl `squfof_factor` is a Pollard-Brent stub). The work is
-/// about the fourth root of `n` steps, so the method suits inputs to about
+/// Follows the continued fraction version of section 3.3 of Gower and
+/// Wagstaff, "Square form factorization", with the multipliers of its
+/// section 5 (the 16 divisors of 1155). The work is about the fourth root
+/// of `n` steps, so the method suits inputs to about
 /// 90 bits. `None` uses 4,000,000 rounds. Factors need not be prime. Zero
 /// returns `[0]`; one returns `[]`.
 ///
@@ -833,47 +799,34 @@ pub fn squfof_factor(n: &BigUint, rounds: Option<u64>) -> Vec<BigUint> {
 }
 
 fn squfof(n: &BigUint, rounds: u64) -> Option<BigUint> {
-    let mut states: Vec<Option<Squfof>> = Vec::new();
-    for mult in SQUFOF_MULTIPLIERS {
-        let nn = n * mult;
-        let root = sqrtint(&nn);
-        let imax = u64::try_from(sqrtint(&root) / 16_u8)
-            .unwrap_or(u64::MAX)
-            .clamp(20, rounds.max(20));
-        let state = Squfof::start(nn, imax);
-        if state.is_none() {
-            let f = gcd(&root, n);
-            if !is_one(&f) && f != *n {
-                return Some(f);
-            }
-        }
-        states.push(state);
+    if rounds == 0 {
+        return None;
     }
-    let mut racing = states.iter().filter(|s| s.is_some()).count();
-    let mut done = 0_u64;
-    while racing > 0 && done < rounds {
-        for (slot, mult) in states.iter_mut().zip(SQUFOF_MULTIPLIERS) {
-            if done >= rounds {
-                break;
-            }
-            let Some(state) = slot.as_mut() else {
-                continue;
-            };
-            if racing == 1 {
-                state.imax = rounds - done;
-            }
-            if let Some(f) = state.unit() {
-                let reduced = &f / gcd(&f, &big(mult));
-                let factor = gcd(&reduced, n);
-                if !is_one(&factor) && factor != *n {
-                    return Some(factor);
+    if is_square(n) {
+        let r = sqrtint(n);
+        return (!is_one(&r)).then_some(r);
+    }
+    let mut forms = Vec::new();
+    for m in [
+        1155_u64, 105, 165, 15, 231, 21, 385, 35, 33, 3, 55, 5, 77, 7, 11, 1,
+    ] {
+        match Squfof::start(n, m) {
+            Ok(f) => forms.push(f),
+            Err(Some(f)) => return Some(f),
+            Err(None) => {}
+        }
+    }
+    let mut left = rounds;
+    while left > 0 && !forms.is_empty() {
+        let mut i = 0;
+        while i < forms.len() && left > 0 {
+            left -= 1;
+            match forms[i].step() {
+                Step::Found(f) => return Some(f),
+                Step::Dead => {
+                    forms.remove(i);
                 }
-                state.valid = false;
-            }
-            done += state.imax;
-            if !state.valid {
-                *slot = None;
-                racing -= 1;
+                Step::More => i += 1,
             }
         }
     }
@@ -1495,9 +1448,9 @@ pub fn cheb_factor(n: &BigUint, bound: u64, init_x: u64) -> Vec<BigUint> {
 }
 
 /// Tries Lehman's method, with the input cutoff used by MPU's C code.
-/// Port of MPU 0.75 `factor.c::lehman_factor` and its `XS.xs` wrapper.
-/// Above 8,796,393,022,207, only trial division runs. It defaults to true.
-/// This follows C; `PP.pm::lehman_factor` substitutes Pollard-Brent instead.
+/// Follows Theorem 2.1 of Hittmeir, "A Generalization of Lehman's Factoring
+/// Algorithm" (see the native `lehman_factor`). Above 8,796,393,022,207,
+/// only trial division by the primes up to 1009 runs. It defaults to true.
 ///
 /// ```
 /// use math_prime_util::bigint::factor::lehman_factor;
@@ -1518,10 +1471,9 @@ pub fn lehman_factor(n: &BigUint, do_trial: Option<bool>) -> Vec<BigUint> {
                 .find(|&f| f > 1 && f < native)
                 .map(BigUint::from);
         }
-        // For this range, FirstCut is capped at 65535. The C prime table
-        // ends at 2011, then the input cutoff returns the unsplit cofactor.
+        // Above the cutoff the search does not run; trial division only.
         if do_trial.unwrap_or(true) {
-            for p in crate::primes_in(7..=2011) {
+            for p in crate::primes_in(7..=1009) {
                 if (m % p).bits() == 0 {
                     return Some(big(p));
                 }
@@ -1615,8 +1567,6 @@ mod tests {
         );
         assert_eq!(lucas_power(&big(7), 1, &big(101)), big(7));
         assert_eq!(lucas_power(&big(7), 0, &big(101)), big(7));
-        assert_eq!(checked_sub(&big(3), &big(4)), None);
-        assert_eq!(checked_sub(&big(4), &big(3)), Some(one()));
     }
 
     #[test]
@@ -1806,10 +1756,18 @@ mod tests {
             squfof_factor(&(p89() * 1_000_003_u32), Some(100)),
             vec![p89() * 1_000_003_u32]
         );
-        let mut state = Squfof::start(big(1_000_003) * big(10_000_019) * 3_u8, 5).unwrap();
-        assert_eq!(state.unit(), None);
-        assert!(state.valid);
-        assert!(Squfof::start(big(49), 5).is_none());
+        // A square is split by the root before any form is made.
+        assert_eq!(squfof(&big(49), 10), Some(big(7)));
+        // The paper's example 22117019 = 4451 * 4969 with the multiplier 1.
+        let mut form = Squfof::start(&big(22_117_019), 1).ok().unwrap();
+        let found = loop {
+            match form.step() {
+                Step::Found(f) => break f,
+                Step::More => {}
+                Step::Dead => panic!("dead"),
+            }
+        };
+        assert_eq!(found, big(4451));
     }
 
     #[test]

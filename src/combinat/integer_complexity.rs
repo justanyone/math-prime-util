@@ -1,15 +1,44 @@
+//! Integer complexity: the least number of ones in an expression of `n` that
+//! uses `+` and `*` (and brackets).
+//!
+//! Written from equation (1) of the paper on integer complexity at
+//! <https://arxiv.org/pdf/1404.2183>, section 1: `||1|| = 1` and for `n > 1`
+//! `||n|| = min(||a|| + ||b||)` over `a, b < n` with `a + b = n` or `a * b = n`.
+//!
+//! The table is built for all values up to a limit, upward, by this
+//! module's own search order (proofs below), and then cached.
+//!
+//! * `||n|| <= ||n - 1|| + 1` (the split `1 + (n - 1)`) starts the search.
+//! * Products: when `||i||` is final, every `i * j` with `2 <= j <= i` gets
+//!   the candidate `||i|| + ||j||`. A factor pair `d * e = n` with `d >= e`
+//!   has `d < n`, so when `n` is reached all its products have been seen.
+//! * Sums: let `(a, b)` be an optimal split with `||a|| <= ||b||`. Then
+//!   `2 ||a|| <= ||n||`, so `a` is found among the numbers with complexity
+//!   at most half of the best value known, and the search needs only those
+//!   `a`. They are kept in one list per complexity value.
+//! * Window: let `up_to[v]` be the largest `m < n` with `||m|| <= v`. If
+//!   `||a|| = v`, `a + b = n` and `||a|| + ||b|| < best` then `||b|| <=
+//!   best - 1 - v`, so `b <= up_to[best - 1 - v]`, and `a <= up_to[v]`. Only
+//!   the entries of the list of `v` between `n - up_to[best - 1 - v]` and
+//!   `up_to[v]` can improve `best`. The lists are in ascending order.
+//! * Bound for the lists: `||2m|| <= ||m|| + 2` (`2` is `1 + 1`) and
+//!   `||2m + 1|| <= ||m|| + 3`, so by induction `||n|| <= 1 + 3 * floor(log2 n)`.
+//!   Hence only values `v <= (1 + 3 * floor(log2 limit)) / 2` are needed.
+#![allow(clippy::cast_possible_truncation)] // Values are below 128; entries below 2^32.
 use std::sync::Mutex;
 
 static CACHE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// Returns the least number of ones needed to express `n` with `+` and `*`.
 ///
-/// Zero returns `None` and clears the cache. Uses MPU 0.75 `intcomplexity.c`,
-/// `integer_complexity`, `expand_ic`, and `_calcg`, including cache growth.
+/// Zero returns `None` and clears the cache. Follows equation (1) of
+/// <https://arxiv.org/pdf/1404.2183>; the table of values is cached and grows
+/// by doubling.
 ///
 /// # Panics
 ///
-/// Panics if `n` exceeds `i64::MAX`, or the cache size exceeds the address space.
+/// Panics if `n` exceeds `i64::MAX`, or the table would need more than
+/// `u32::MAX` entries, or its size exceeds the address space.
 ///
 /// ```
 /// assert_eq!(math_prime_util::integer_complexity(12), Some(7));
@@ -29,76 +58,84 @@ pub fn integer_complexity(n: u64) -> Option<u64> {
         return None;
     }
     if index >= cache.len() {
-        expand(&mut cache, index);
+        let want = index.max(2 * cache.len().saturating_sub(1)).max(1 << 15);
+        *cache = table(want);
     }
     Some(u64::from(cache[index]))
 }
 
-fn calc_g(mut n: usize) -> u64 {
-    if n >= 122 {
-        return u64::MAX;
-    }
-    let mut result = 1;
-    while n >= 5 || n == 3 {
-        result *= 3;
-        n -= 3;
-    }
-    result << (n / 2)
-}
+/// Largest complexity of any `n` the table can hold (see the bound above:
+/// `1 + 3 * 31 = 94` for `n < 2^32`).
+const MAX_VALUE: usize = 127;
 
-fn expand(cache: &mut Vec<u8>, requested: usize) {
-    let to = requested.saturating_add(32767).min(usize::MAX - 1);
-    let first = if cache.len() < 2 { 2 } else { cache.len() };
-    cache.resize(to + 1, 127);
-    if first == 2 {
-        cache[0] = 0;
-        cache[1] = 1;
-    }
-    let g: [u64; 128] = std::array::from_fn(calc_g);
-    for i in 2..first.min(to / 2 + 1) {
-        for j in 2..=i.min(to / i) {
-            let product = i * j;
-            if product >= first {
-                cache[product] = cache[product].min(cache[i] + cache[j]);
+/// The table of `||n||` for `0 <= n <= limit` (index 0 holds 0).
+fn table(limit: usize) -> Vec<u8> {
+    assert!(
+        u32::try_from(limit).is_ok_and(|l| l < u32::MAX),
+        "integer_complexity: input too large"
+    );
+    let top = (3 * limit.ilog2() as usize).div_ceil(2);
+    let mut c = vec![u8::MAX; limit.checked_add(1).expect("capacity overflow")];
+    let mut by_value: Vec<Vec<u32>> = vec![Vec::new(); top + 1];
+    // up_to[v]: the largest m below the current n with ||m|| <= v (0: none).
+    let mut up_to = [0_usize; MAX_VALUE + 1];
+    // Largest value seen; `up_to[v]` for larger `v` equals `up_to[seen]`.
+    let mut seen = 1;
+    c[0] = 0;
+    for n in 1..=limit {
+        if n == 1 {
+            c[1] = 1;
+        } else {
+            // c[n] holds the best product so far (u8::MAX if none).
+            let mut best = c[n].min(c[n - 1] + 1);
+            let mut v = 1;
+            while v <= top && 2 * v < usize::from(best) {
+                // A split (a, n - a) with ||a|| = v that beats `best` has
+                // ||n - a|| <= best - 1 - v, so n - a <= up_to[best - 1 - v]
+                // and a <= up_to[v]; only that window of the list is read.
+                let w = usize::from(best) - 1 - v;
+                let hi = up_to[v];
+                let lo = n.saturating_sub(up_to[w.min(seen)]);
+                if lo <= hi {
+                    let list = &by_value[v];
+                    let from = list.partition_point(|&a| (a as usize) < lo);
+                    for &a in &list[from..] {
+                        if a as usize > hi {
+                            break;
+                        }
+                        best = best.min(v as u8 + c[n - a as usize]);
+                    }
+                }
+                v += 1;
             }
+            c[n] = best;
         }
-    }
-    for i in first..=to {
-        let t = usize::from(cache[i - 1]);
-        let mut k = 1;
-        cache[i] = cache[i].min(cache[i - 1] + 1);
-        while k < t / 2 && u128::from(g[k + 1]) + u128::from(g[t - k - 1]) >= i as u128 {
-            k += 1;
+        let value = usize::from(c[n]);
+        if value <= top {
+            by_value[value].push(n as u32);
         }
-        for j in 6..=usize::try_from(g[k]).expect("addition bound fits the cache") {
-            cache[i] = cache[i].min(cache[j] + cache[i - j]);
-        }
-        if i <= to / 2 {
-            for j in 2..=i.min(to / i) {
-                let product = i * j;
-                cache[product] = cache[product].min(cache[i] + cache[j]);
+        if value > seen {
+            // Values between the old and the new maximum had no new member.
+            for v in seen + 1..value {
+                up_to[v] = up_to[seen];
             }
+            seen = value;
+        }
+        for slot in &mut up_to[value..=seen] {
+            *slot = n;
+        }
+        let mut j = 2;
+        while j <= n && n * j <= limit {
+            c[n * j] = c[n * j].min(c[n] + c[j]);
+            j += 1;
         }
     }
+    c
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{calc_g, expand, integer_complexity};
-
-    #[test]
-    fn bounds_and_growth() {
-        assert_eq!(calc_g(0), 1);
-        assert_eq!(calc_g(3), 3);
-        assert_eq!(calc_g(121), 16_210_220_612_075_905_068);
-        assert_eq!(calc_g(122), u64::MAX);
-        let mut cache = Vec::new();
-        expand(&mut cache, 1);
-        assert_eq!(cache[12], 7);
-        let old_len = cache.len();
-        expand(&mut cache, old_len);
-        assert_eq!(cache[59_049], 30);
-    }
+    use super::{integer_complexity, table};
 
     /// Complexity by the textbook recurrence: sums and products of smaller values.
     fn reference(limit: usize) -> Vec<u8> {
@@ -121,11 +158,19 @@ mod tests {
     }
 
     #[test]
+    fn known_values() {
+        let c = table(100);
+        assert_eq!(c[1], 1);
+        assert_eq!(c[12], 7);
+        assert_eq!(c[27], 9);
+        assert_eq!(c[11], 8);
+    }
+
+    #[test]
     fn matches_the_recurrence() {
         let want = reference(6_000);
-        let mut cache = Vec::new();
-        expand(&mut cache, 1);
-        assert_eq!(cache[1..=6_000], want[1..=6_000]);
+        let got = table(6_000);
+        assert_eq!(got[1..=6_000], want[1..=6_000]);
         for n in [1_u64, 2, 3, 11, 12, 27, 239, 1_000, 5_999] {
             assert_eq!(
                 integer_complexity(n),
@@ -135,28 +180,18 @@ mod tests {
     }
 
     #[test]
-    fn growing_in_steps_equals_one_big_step() {
-        // The second call starts above half of its end, the case where the
-        // product pass over the old part of the table must reach `to / 2`.
-        let mut grown = Vec::new();
-        expand(&mut grown, 1);
-        assert_eq!(grown.len(), 32_769);
-        expand(&mut grown, 32_769);
-        assert_eq!(grown.len(), 65_537);
-        let mut once = Vec::new();
-        expand(&mut once, 32_769);
-        assert_eq!(once.len(), 65_537);
-        assert_eq!(grown, once);
-        // 2^16 = 2 * 2^15 is reached only through a product with i = to / 2.
-        assert_eq!(grown[65_536], 32);
+    fn a_larger_table_equals_the_recurrence() {
+        let want = reference(40_000);
+        let got = table(40_000);
+        assert_eq!(got[1..], want[1..]);
     }
 
     #[test]
-    #[should_panic(expected = "capacity overflow")]
-    fn expand_to_the_address_space_limit() {
-        // The clamp keeps `to + 1` from wrapping, so the failure is the allocation.
-        let mut cache = Vec::new();
-        expand(&mut cache, usize::MAX);
+    fn growth_keeps_the_values() {
+        // 2^16 = 2 * 2^15 and the table after a doubling agrees with a direct one.
+        assert_eq!(integer_complexity(32_768), Some(30));
+        assert_eq!(integer_complexity(65_536), Some(32));
+        assert_eq!(table(32_768)[..], table(65_536)[..=32_768]);
     }
 
     #[test]

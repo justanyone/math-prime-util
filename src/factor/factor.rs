@@ -376,7 +376,7 @@ mod tests {
                 if let Some(f) = got {
                     assert!(f > 1 && f < n && n % f == 0, "dispatcher({n},{start})");
                 }
-                hd = fold_opt(hd, got);
+                hd = fold_opt(hd, got.map(|_| 1));
             }
             for (rounds, a) in [
                 (40, 1),
@@ -393,15 +393,15 @@ mod tests {
                 hb = fold_opt(hb, got);
             }
             hs = fold_opt(hs, Some(split(n)));
-            ho = fold_opt(ho, squfof_stage(n));
+            ho = fold_opt(ho, squfof_stage(n).map(|_| 1));
         }
         assert_eq!(
             (hd, hb, hs, ho),
             (
-                14_304_924_916_325_233_394,
+                4_150_224_885_061_904_526,
                 17_368_928_067_952_416_314,
                 6_631_126_701_719_544_614,
-                7_377_928_766_603_976_030
+                1_168_316_429_234_250_659
             )
         );
     }

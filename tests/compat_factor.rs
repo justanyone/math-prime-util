@@ -37,6 +37,48 @@ fn check(name: &str, method: impl Fn(u64, Option<u64>) -> Vec<u64>) {
     assert!(count > 0);
 }
 
+/// The same fixtures for the two methods whose code was rewritten from their
+/// papers (SQUFOF, Lehman). Such a method may find another valid split than
+/// MPU, so the exact list is not compared. Required: the same product, an
+/// ascending list, no factor 1, and at least as many factors as MPU found.
+fn check_split(name: &str, method: impl Fn(u64, Option<u64>) -> Vec<u64>) {
+    let mut count = 0;
+    for case in common::load("factor")
+        .into_iter()
+        .filter(|c| c.func == name)
+    {
+        let Ok(n) = case.args[0].parse::<u64>() else {
+            continue;
+        };
+        let rounds = case.args.get(1).map(|r| r.parse::<u64>().unwrap());
+        let got = method(n, rounds);
+        let want: Vec<u64> = case.result.as_deref().map_or_else(Vec::new, |r| {
+            r.split(' ').map(|f| f.parse().unwrap()).collect()
+        });
+        assert_eq!(got.is_empty(), want.is_empty(), "line {}: {n}", case.line);
+        if !got.is_empty() {
+            assert_eq!(
+                got.iter().product::<u64>(),
+                if n == 0 { 0 } else { n },
+                "line {}: {n}",
+                case.line
+            );
+            assert!(
+                got.windows(2).all(|w| w[0] <= w[1]),
+                "line {}: {got:?}",
+                case.line
+            );
+            assert!(
+                got.len() >= want.len(),
+                "line {}: {n}: {got:?} vs {want:?}",
+                case.line
+            );
+        }
+        count += 1;
+    }
+    assert!(count > 0);
+}
+
 #[test]
 fn fermat_factor_oracle() {
     check("fermat_factor", fermat_factor);
@@ -47,13 +89,13 @@ fn holf_factor_oracle() {
 }
 #[test]
 fn lehman_factor_oracle() {
-    check("lehman_factor", |n, trial| {
+    check_split("lehman_factor", |n, trial| {
         lehman_factor(n, trial.map(|t| t != 0))
     });
 }
 #[test]
 fn squfof_factor_oracle() {
-    check("squfof_factor", squfof_factor);
+    check_split("squfof_factor", squfof_factor);
 }
 
 #[test]
